@@ -193,7 +193,7 @@ services:
     restart: unless-stopped
 
     ports:
-      - "7000:80"
+      - "${{DEPLOY_PORT:-7000}}:80"
 
     volumes:
       - ./generated/nginx.conf:/etc/nginx/conf.d/default.conf:ro
