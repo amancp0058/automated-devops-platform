@@ -92,10 +92,9 @@ services:
 
   app:
 
-    build:
-      context: .
-      dockerfile: generated/Dockerfile
 
+
+    image: ${{APP_IMAGE:?APP_IMAGE must be set}}
     restart: unless-stopped
 
     environment:
@@ -104,22 +103,28 @@ services:
       MYSQL_PASSWORD: ${{MYSQL_PASSWORD:-ecommerce_password}}
       MYSQL_DATABASE: ${{MYSQL_DATABASE:-ecommerce}}
       REDIS_HOST: redis
+"""
 
+        # Add dependencies only when required services exist.
+        if services.get("mysql") or services.get("redis"):
+
+            compose += """
     depends_on:
 """
 
-        if services.get("mysql"):
-            compose += """
+            if services.get("mysql"):
+                compose += """
       mysql:
         condition: service_healthy
 """
 
-        if services.get("redis"):
-            compose += """
+            if services.get("redis"):
+                compose += """
       redis:
         condition: service_healthy
 """
 
+        # Application health check.
         compose += f"""
     healthcheck:
       test:
@@ -133,6 +138,7 @@ services:
       start_period: 30s
 """
 
+        # MySQL service.
         if services.get("mysql"):
 
             compose += """
@@ -167,6 +173,7 @@ services:
       start_period: 30s
 """
 
+        # Redis service.
         if services.get("redis"):
 
             compose += """
@@ -184,6 +191,7 @@ services:
       retries: 5
 """
 
+        # Nginx reverse proxy.
         compose += """
 
   nginx:
@@ -202,12 +210,20 @@ services:
       app:
         condition: service_healthy
 
-volumes:
 """
 
+        # Persistent volumes.
         if services.get("mysql"):
+
             compose += """
+volumes:
   mysql_data:
+"""
+
+        else:
+
+            compose += """
+volumes: {}
 """
 
         (self.generated / "compose.yaml").write_text(
