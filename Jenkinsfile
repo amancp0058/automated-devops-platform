@@ -167,27 +167,41 @@ pipeline {
         }
 
         stage('Candidate Health Check') {
-            steps {
-                sh '''
-                    ssh -i "$SSH_KEY" -o BatchMode=yes \
-                        "$EC2_USER@$EC2_HOST" \
-                        "for attempt in \$(seq 1 30); do
-                            if curl --fail --silent http://127.0.0.1:7001/health; then
-                                echo 'Candidate is healthy!'
-                                exit 0
-                            fi
-                            echo 'Waiting for candidate...'
-                            sleep 3
-                        done
+    steps {
+        sh '''
+            export IMAGE_TAG="build-${BUILD_NUMBER}"
+            export REMOTE_DIR="${REMOTE_BASE}/${IMAGE_TAG}"
 
-                        sudo docker compose \
-                            -p '$DEPLOY_PROJECT' \
-                            -f '$REMOTE_BASE/build-${BUILD_NUMBER}/compose.yaml' \
-                            logs
-                        exit 1"
-                '''
-            }
-        }
+            ssh -i "$SSH_KEY" -o BatchMode=yes \
+                "$EC2_USER@$EC2_HOST" "bash -s" "$REMOTE_DIR" <<'REMOTE_SCRIPT'
+
+            REMOTE_DIR="$1"
+
+            echo "Checking candidate application health..."
+
+            for attempt in $(seq 1 30); do
+                if curl --fail --silent http://127.0.0.1:7001/health; then
+                    echo "Candidate is healthy!"
+                    exit 0
+                fi
+
+                echo "Waiting for candidate..."
+                sleep 3
+            done
+
+            echo "Candidate health check failed."
+
+            sudo docker compose \
+                -p automated-devops \
+                -f "$REMOTE_DIR/compose.yaml" \
+                logs
+
+            exit 1
+
+REMOTE_SCRIPT
+            '''
+           }
+       }
 
         stage('Production Cutover with Rollback') {
             steps {
