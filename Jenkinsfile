@@ -22,7 +22,7 @@ pipeline {
         DEPLOY_PROJECT = 'automated-devops'
 
         APP_NAME = 'automated-devops-app'
-        DEPLOY_PORT = '80'
+        DEPLOY_PORT = '7001'
     }
 
     stages {
@@ -146,7 +146,7 @@ pipeline {
             }
         }
 
-        stage('Deploy on EC2') {
+        stage('Deploy Candidate on EC2') {
             steps {
                 sh '''
                     export IMAGE_TAG="build-${BUILD_NUMBER}"
@@ -156,7 +156,7 @@ pipeline {
                     ssh -i "$SSH_KEY" -o BatchMode=yes \
                         "$EC2_USER@$EC2_HOST" \
                         "sudo docker load -i '$REMOTE_DIR/application.tar' &&
-                         sudo env APP_IMAGE='$APP_IMAGE' DEPLOY_PORT=80 \
+                         sudo env APP_IMAGE='$APP_IMAGE' DEPLOY_PORT=7001 \
                          docker compose \
                          --project-directory '$REMOTE_DIR' \
                          -p '$DEPLOY_PROJECT' \
@@ -166,18 +166,17 @@ pipeline {
             }
         }
 
-        stage('Remote Health Check') {
+        stage('Candidate Health Check') {
             steps {
                 sh '''
                     ssh -i "$SSH_KEY" -o BatchMode=yes \
                         "$EC2_USER@$EC2_HOST" \
                         "for attempt in \$(seq 1 30); do
-                            if curl --fail --silent http://127.0.0.1/health; then
-                                echo 'Application is healthy!'
+                            if curl --fail --silent http://127.0.0.1:7001/health; then
+                                echo 'Candidate is healthy!'
                                 exit 0
                             fi
-
-                            echo 'Waiting for application...'
+                            echo 'Waiting for candidate...'
                             sleep 3
                         done
 
@@ -185,11 +184,62 @@ pipeline {
                             -p '$DEPLOY_PROJECT' \
                             -f '$REMOTE_BASE/build-${BUILD_NUMBER}/compose.yaml' \
                             logs
-
                         exit 1"
                 '''
             }
         }
+
+        stage('Production Cutover with Rollback') {
+            steps {
+                sh '''
+                    export IMAGE_TAG="build-${BUILD_NUMBER}"
+                    export APP_IMAGE="${APP_NAME}:${IMAGE_TAG}"
+                    export REMOTE_DIR="${REMOTE_BASE}/${IMAGE_TAG}"
+
+                    ssh -i "$SSH_KEY" -o BatchMode=yes "$EC2_USER@$EC2_HOST" \
+                        "bash -s" "$REMOTE_DIR" "$APP_IMAGE" "$DEPLOY_PROJECT" <<'REMOTE_SCRIPT'
+                    REMOTE_DIR="$1"
+                    APP_IMAGE="$2"
+                    DEPLOY_PROJECT="$3"
+
+                    OLD_PROJECT="build-test"
+                    OLD_COMPOSE="/opt/automated-devops/releases/build-test/compose.yaml"
+                    NEW_COMPOSE="$REMOTE_DIR/compose.yaml"
+
+                    echo "Stopping old application..."
+                    sudo docker compose -p "$OLD_PROJECT" -f "$OLD_COMPOSE" down
+
+                    echo "Starting new production application..."
+                    if ! sudo env APP_IMAGE="$APP_IMAGE" DEPLOY_PORT=80 \
+                        docker compose --project-directory "$REMOTE_DIR" \
+                        -p "$DEPLOY_PROJECT" -f "$NEW_COMPOSE" up -d --remove-orphans
+                    then
+                        echo "Cutover failed. Restoring old application..."
+                        sudo docker compose -p "$DEPLOY_PROJECT" -f "$NEW_COMPOSE" down || true
+                        sudo docker compose -p "$OLD_PROJECT" -f "$OLD_COMPOSE" up -d
+                        exit 1
+                    fi
+
+                    echo "Checking production health..."
+                    for attempt in $(seq 1 30); do
+                        if curl --fail --silent http://127.0.0.1/health; then
+                            echo "Production deployment successful!"
+                            exit 0
+                        fi
+                        echo "Waiting for production application..."
+                        sleep 3
+                    done
+
+                    echo "Health check failed. Rolling back..."
+                    sudo docker compose -p "$DEPLOY_PROJECT" -f "$NEW_COMPOSE" logs || true
+                    sudo docker compose -p "$DEPLOY_PROJECT" -f "$NEW_COMPOSE" down || true
+                    sudo docker compose -p "$OLD_PROJECT" -f "$OLD_COMPOSE" up -d
+                    exit 1
+REMOTE_SCRIPT
+                '''
+            }
+        }
+
     }
 
     post {
